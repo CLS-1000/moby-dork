@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moby-dork"
+version = "0.1.0"
+description = "Deterministic reconnaissance query compiler, dialect translator, and audit vault."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "Matthew Lakamp" }
+]
+dependencies = [
+    "requests>=2.28.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+gui = [
+    "textual>=0.60",
+]
+
+[project.scripts]
+moby-dork = "moby_dork.cli:main"
+moby-dork-tui = "moby_dork.gui:main"
