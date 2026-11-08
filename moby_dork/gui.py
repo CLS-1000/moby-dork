@@ -17,6 +17,7 @@ from pathlib import Path
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import Screen
 from textual.widgets import (
     Button,
     Checkbox,
@@ -40,11 +41,205 @@ from .hashing import canonical, hash_id
 from .parser import parse
 
 
+# =========================================================================== #
+# Guided tutorial (designed for ADHD / dyslexic readers)
+# =========================================================================== #
+# Design rules applied throughout:
+#   * One idea per step; the user is never asked to hold earlier steps in head.
+#   * Progress ("Step 3 of 8") is always on screen -> lowers anxiety.
+#   * Short, left-aligned lines. Bold for emphasis, never italics (italics are
+#     harder for many dyslexic readers).
+#   * Blank lines between points -> visual breathing room, easy to track.
+#   * Every step ends with one concrete "Try this" action -> keeps focus.
+#   * Fully self-paced: Back / Next / Skip, plus arrow keys. No timers.
+#   * Warm off-white on dark, not harsh pure white, to reduce glare.
+
+TUTORIAL_STEPS = [
+    {
+        "heading": "Welcome to moby-dork",
+        "body": [
+            "You write [b]one[/b] search query.",
+            "moby-dork turns it into [b]6[/b] search formats for you.",
+            "This quick tour takes about a minute.",
+        ],
+        "try": "Press [b]Next[/b] (or the → arrow key) to begin.",
+    },
+    {
+        "heading": "Moving around",
+        "body": [
+            "[b]→[/b] or [b]Next[/b]  = forward",
+            "[b]←[/b] or [b]Back[/b]  = back",
+            "[b]Esc[/b] or [b]Skip tour[/b] = leave any time",
+        ],
+        "try": "You can reopen this tour later with [b]F1[/b].",
+    },
+    {
+        "heading": "1 · Dork Studio — type here",
+        "body": [
+            "The top box is your query.",
+            "As you type, everything below updates [b]live[/b].",
+            "Nothing is saved until you choose to save it.",
+        ],
+        "try": "Try: type a word, then watch the panels change.",
+    },
+    {
+        "heading": "2 · The query shape (AST)",
+        "body": [
+            "The left tree shows the [b]shape[/b] of your query.",
+            "[b]And[/b] = all of these.",
+            "[b]Or[/b]  = any of these.",
+            "[b]Not[/b] = leave this out (a word with [b]-[/b] in front).",
+        ],
+        "try": "Try: type   admin -backup   and read the tree.",
+    },
+    {
+        "heading": "3 · The token meter",
+        "body": [
+            "Search engines ignore very long queries.",
+            "The bar fills as you add words.",
+            "Keep it under [b]32[/b]. Green space = room to spare.",
+        ],
+        "try": "Try: watch the bar as you add a few words.",
+    },
+    {
+        "heading": "4 · The 6 output panels",
+        "body": [
+            "Each panel is one search format.",
+            "[b]Green[/b] text = ready to copy.",
+            "[b]Red[/b] text  = that engine can't do it, and it",
+            "tells you plainly [b]why[/b] (nothing is hidden).",
+        ],
+        "try": "Try: use [b]Copy[/b] on a green panel, or [b]Save[/b] to keep it.",
+    },
+    {
+        "heading": "5 · CT Triage tab — find subdomains",
+        "body": [
+            "Type a domain. moby-dork looks up its subdomains.",
+            "It marks each one [b]noise[/b] or [b]prod[/b].",
+            "[b]Inject[/b] adds the noisy ones to your query to skip them.",
+        ],
+        "try": "Try: open the [b]CT Triage[/b] tab and look around.",
+    },
+    {
+        "heading": "6 · Vault tab — your saved work",
+        "body": [
+            "Everything you save lands here.",
+            "[b]Filter[/b] to find one. Click a row to [b]preview[/b] it.",
+            "[b]Export NDJSON[/b] writes them all to a file.",
+        ],
+        "try": "You're ready. Press [b]Finish[/b] to start using moby-dork.",
+    },
+]
+
+
+class TutorialScreen(Screen[bool]):
+    """A calm, one-step-at-a-time walkthrough. Returns True if finished.
+
+    A full-screen (not modal) view: a single, undistracted focus point, which
+    suits the ADHD/dyslexia-friendly goal — and sidesteps a ModalScreen render
+    bug seen with app-level ``Screen`` styling on this Textual build.
+    """
+
+    CSS = """
+    TutorialScreen { align: center middle; background: #121317; }
+
+    #tut-panel {
+        width: 72; max-width: 90%; height: auto;
+        background: #1b1d22; color: #ece9e4;
+        border: round #8ab4f8; padding: 1 3;
+    }
+    #tut-progress-row { height: 1; margin-bottom: 1; }
+    #tut-step { width: auto; color: #9aa0a6; }
+    #tut-bar { width: 1fr; margin-left: 2; }
+
+    #tut-heading {
+        text-style: bold; color: #8ab4f8;
+        margin-bottom: 1; text-align: left;
+    }
+    #tut-body { height: auto; margin-bottom: 1; }
+    #tut-try {
+        height: auto; color: #fdd663;
+        border-top: solid #3c4043; padding-top: 1; margin-bottom: 1;
+    }
+    #tut-buttons { height: 3; align-horizontal: right; }
+    #tut-buttons Button { margin-left: 2; }
+    #tut-skip { color: #9aa0a6; }
+    """
+
+    BINDINGS = [
+        ("right", "step_next", "Next"),
+        ("left", "step_back", "Back"),
+        ("escape", "skip", "Skip"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.index = 0
+
+    def compose(self) -> ComposeResult:
+        step = TUTORIAL_STEPS[0]
+        total = len(TUTORIAL_STEPS)
+        with Vertical(id="tut-panel"):
+            with Horizontal(id="tut-progress-row"):
+                yield Label(f"Step 1 of {total}", id="tut-step")
+                yield ProgressBar(total=total, show_eta=False,
+                                  show_percentage=False, id="tut-bar")
+            yield Static(step["heading"], id="tut-heading")
+            yield Static("\n\n".join(step["body"]), id="tut-body")
+            yield Static(step["try"], id="tut-try")
+            with Horizontal(id="tut-buttons"):
+                yield Button("Skip tour", id="tut-skip")
+                yield Button("← Back", id="tut-back")
+                yield Button("Next →", variant="primary", id="tut-next")
+
+    def on_mount(self) -> None:
+        self._show_step()  # sets Back-disabled / labels for step 0
+        self.query_one("#tut-next", Button).focus()
+
+    # NOTE: must NOT be named ``_render`` — that shadows Textual's internal
+    # Widget._render used by the paint pipeline and blanks the screen.
+    def _show_step(self) -> None:
+        step = TUTORIAL_STEPS[self.index]
+        total = len(TUTORIAL_STEPS)
+        self.query_one("#tut-step", Label).update(f"Step {self.index + 1} of {total}")
+        self.query_one("#tut-bar", ProgressBar).update(progress=self.index + 1)
+        self.query_one("#tut-heading", Static).update(step["heading"])
+        self.query_one("#tut-body", Static).update("\n\n".join(step["body"]))
+        self.query_one("#tut-try", Static).update(step["try"])
+        self.query_one("#tut-back", Button).disabled = self.index == 0
+        nxt = self.query_one("#tut-next", Button)
+        nxt.label = "Finish ✓" if self.index == total - 1 else "Next →"
+
+    def action_step_next(self) -> None:
+        if self.index >= len(TUTORIAL_STEPS) - 1:
+            self.dismiss(True)
+        else:
+            self.index += 1
+            self._show_step()
+
+    def action_step_back(self) -> None:
+        if self.index > 0:
+            self.index -= 1
+            self._show_step()
+
+    def action_skip(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "tut-next":
+            self.action_step_next()
+        elif event.button.id == "tut-back":
+            self.action_step_back()
+        elif event.button.id == "tut-skip":
+            self.action_skip()
+
+
 class MobyDorkApp(App):
     """Interactive TUI for moby-dork."""
 
     TITLE = "moby-dork"
-    SUB_TITLE = "recon query compiler"
+    SUB_TITLE = "recon query compiler · press F1 for the guided tour"
 
     CSS = """
     Screen { background: #121317; color: #e0e2ec; }
@@ -100,10 +295,13 @@ class MobyDorkApp(App):
     """
 
     BINDINGS = [
-        ("q", "quit", "Quit"),
+        ("f1", "tutorial", "Tutorial"),
         ("ctrl+s", "save_current_matrix", "Save matrix"),
         ("f5", "refresh_vault", "Refresh vault"),
+        ("q", "quit", "Quit"),
     ]
+
+    TUTORIAL_FLAG = "tutorial_seen"
 
     # ---- layout --------------------------------------------------------- #
     def compose(self) -> ComposeResult:
@@ -169,6 +367,14 @@ class MobyDorkApp(App):
 
         self.recompile(self.query_one("#query-input", Input).value)
         self.refresh_vault()
+
+        # First-run onboarding: show the guided tour once, automatically.
+        if vault.get_state(self._con, self.TUTORIAL_FLAG) != "1":
+            self.action_tutorial()
+
+    def action_tutorial(self) -> None:
+        vault.set_state(self._con, self.TUTORIAL_FLAG, "1")
+        self.push_screen(TutorialScreen())
 
     # =====================================================================
     # Dork Studio

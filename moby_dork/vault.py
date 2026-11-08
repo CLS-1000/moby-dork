@@ -19,6 +19,8 @@ __all__ = [
     "recent",
     "get",
     "export_ndjson",
+    "get_state",
+    "set_state",
 ]
 
 DB_PATH = Path(__file__).resolve().parent / "dork_vault.db"
@@ -38,12 +40,35 @@ CREATE TABLE IF NOT EXISTS vault_records (
 """
 
 
+_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS app_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
 def connect(db_path: Optional[Path | str] = None) -> sqlite3.Connection:
     con = sqlite3.connect(str(db_path or DB_PATH))
     con.row_factory = sqlite3.Row
     con.execute(_SCHEMA)
+    con.execute(_STATE_SCHEMA)
     con.commit()
     return con
+
+
+def get_state(con: sqlite3.Connection, key: str, default: Optional[str] = None) -> Optional[str]:
+    row = con.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_state(con: sqlite3.Connection, key: str, value: str) -> None:
+    con.execute(
+        "INSERT INTO app_state (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+    con.commit()
 
 
 def _dump(value: Any) -> str:

@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
+    "pytest-asyncio>=0.23",
 ]
 gui = [
     "textual>=0.60",
@@ -27,3 +28,8 @@ gui = [
 [project.scripts]
 moby-dork = "moby_dork.cli:main"
 moby-dork-tui = "moby_dork.gui:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
