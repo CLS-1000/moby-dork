@@ -14,3 +14,4 @@ dork_vault.*
 *.egg-info/
 build/
 dist/
+*.ndjson
