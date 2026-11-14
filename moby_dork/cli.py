@@ -171,6 +171,12 @@ def cmd_gui(args) -> int:
     return 0
 
 
+def cmd_console(args) -> int:
+    from .console import main as console_main
+    console_main()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="moby-dork",
@@ -209,6 +215,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sg = sub.add_parser("gui", help="launch interactive Textual terminal UI")
     sg.set_defaults(func=cmd_gui)
+
+    sk = sub.add_parser("console", help="launch Toad-style single-stream console")
+    sk.set_defaults(func=cmd_console)
 
     # Legacy flags on root parser
     p.add_argument("--matrix", action="store_true", help=argparse.SUPPRESS)

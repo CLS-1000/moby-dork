@@ -8,6 +8,7 @@ Censys, Elasticsearch). It ships two frontends:
 
 - **CLI** — `moby-dork` (see `moby_dork/cli.py`), the headless/pipeline tool.
 - **TUI** — `moby-dork-tui`, an interactive Textual terminal UI (below).
+- **Console** — `moby-dork-console`, a Toad-style single-stream terminal UI (below).
 
 ---
 
@@ -76,6 +77,35 @@ Requires Python ≥ 3.10 and `textual>=0.60`.
 | `Ctrl+S` | Save current matrix to vault   |
 | `F5`     | Refresh the vault table        |
 | `q`      | Quit                           |
+
+## Console (Toad-style)
+
+A second Textual frontend modelled on [Toad](https://github.com/batrachianai/toad):
+one scrolling stream of output blocks and one prompt docked at the bottom.
+
+```bash
+pip install -e ".[gui]"
+moby-dork-console           # or: moby-dork console / python -m moby_dork.console
+```
+
+At the prompt:
+
+| You type                     | What happens                                            |
+|------------------------------|---------------------------------------------------------|
+| a query                      | compiles into all 6 dialects as one block               |
+| `/triage <apex> [--no-dns]`  | CT subdomain triage (crt.sh + DNS) in the background    |
+| `/inject`                    | appends the triage exclusions to the last query          |
+| `/save`, `/copy <dialect>`   | save the last matrix to the vault / copy one dialect    |
+| `/ast`, `/vault [filter]`    | AST of the last query / recent vault records            |
+| `/export [path]`, `/clear`   | NDJSON export / clear the stream                        |
+| `!<cmd>`                     | runs a shell command; output lands in the stream (`!cd` works) |
+
+The line above the prompt previews the result live as you type (token count,
+hash, ✓/✗ per dialect, or the parse error). `↑`/`↓` walk prompt history,
+`Tab`/`→` accept a command suggestion, `Ctrl+P` opens the command palette,
+`Ctrl+S` saves, `Ctrl+L` clears, `Ctrl+Q` quits.
+
+Shell commands run with a 60-second timeout and output is capped at 400 lines.
 
 ### Query grammar
 
