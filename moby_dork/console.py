@@ -54,6 +54,8 @@ BORDER = "#3c4043"
 
 SHELL_TIMEOUT = 60  # seconds
 SHELL_MAX_LINES = 400
+HISTORY_PATH = Path(os.environ.get("MOBY_DORK_HISTORY", "~/.moby_dork_history")).expanduser()
+HISTORY_MAX = 1000
 
 EXAMPLE = 'site:example.com (login OR admin) -filetype:pdf'
 
@@ -67,6 +69,7 @@ COMMAND_INFO = {
     "/vault":  ("/vault [word]", "List what you've saved (optionally filter by a word)", "Saved work"),
     "/export": ("/export [file]", "Write everything you've saved to a file (NDJSON)", "Saved work"),
     "/help":   ("/help", "Show this list (F1)", "Screen"),
+    "/history": ("/history", "Show your recent lines (kept between sessions)", "Screen"),
     "/clear":  ("/clear", "Clear the screen (Ctrl+L)", "Screen"),
     "/quit":   ("/quit", "Quit (Ctrl+Q)", "Screen"),
 }
@@ -239,8 +242,9 @@ def help_block() -> Panel:
             grid.add_row("!command", "Run a shell command, e.g. !dig example.com")
     grid.add_row("", "")
     grid.add_row(Text("Keys", style=f"bold {YELLOW}"), "")
-    grid.add_row("↑ / ↓", "Bring back earlier lines")
-    grid.add_row("Tab", "Finish a command you started typing")
+    grid.add_row("↑ / ↓", "Bring back earlier lines (kept between sessions)")
+    grid.add_row("Tab / →", "Finish a command or engine name you started typing")
+    grid.add_row("Esc", "Stop a running shell command, or clear the line")
     grid.add_row("Ctrl+P", "Search all actions")
     grid.add_row("", "")
     grid.add_row(Text("Words", style=f"bold {YELLOW}"), "")
@@ -265,9 +269,22 @@ class Prompt(Input):
         self.history: list[str] = []
         self._hpos = 0
 
+    def load_history(self) -> None:
+        try:
+            lines = HISTORY_PATH.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        self.history = [ln for ln in lines if ln.strip()][-HISTORY_MAX:]
+        self._hpos = len(self.history)
+
     def remember(self, line: str) -> None:
         if line and (not self.history or self.history[-1] != line):
             self.history.append(line)
+            try:
+                with HISTORY_PATH.open("a", encoding="utf-8") as fh:
+                    fh.write(line.replace("\n", " ") + "\n")
+            except OSError:
+                pass  # history is a convenience; never block the prompt on it
         self._hpos = len(self.history)
 
     async def _on_key(self, event: events.Key) -> None:
@@ -311,6 +328,7 @@ class MobyConsoleApp(App):
         ("ctrl+s", "save", "Save query"),
         ("ctrl+l", "clear", "Clear screen"),
         ("ctrl+q", "quit", "Quit"),
+        ("escape", "cancel", "Stop / clear"),
     ]
 
     def __init__(self) -> None:
@@ -319,6 +337,7 @@ class MobyConsoleApp(App):
         self.last_exclusions: list[str] = []
         self.cwd = Path.cwd()
         self._con = None
+        self.last_shell: dict = {}  # {"cmd", "lines", "status"} of the latest !command
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -327,12 +346,14 @@ class MobyConsoleApp(App):
         yield Prompt(
             placeholder="Type a search query, or /help",
             id="prompt",
-            suggester=SuggestFromList(list(COMMANDS), case_sensitive=False),
+            suggester=SuggestFromList(
+                list(COMMANDS) + [f"/copy {d}" for d in DIALECTS], case_sensitive=False),
         )
         yield Footer()
 
     def on_mount(self) -> None:
         self._con = vault.connect()
+        self.query_one("#prompt", Prompt).load_history()
         self.post(welcome_block())
         self.query_one("#live", Static).update(status_line(""))
         self.query_one("#prompt", Prompt).focus()
@@ -397,6 +418,19 @@ class MobyConsoleApp(App):
     # ---- commands ------------------------------------------------------- #
     def cmd_help(self, args) -> None:
         self.post(help_block())
+
+    def cmd_history(self, args) -> None:
+        hist = self.query_one("#prompt", Prompt).history[-20:]
+        if not hist:
+            self.note("No history yet.", DIM)
+            return
+        t = Table.grid(padding=(0, 2))
+        t.add_column(style=DIM, justify="right")
+        t.add_column()
+        start = len(self.query_one("#prompt", Prompt).history) - len(hist) + 1
+        for i, ln in enumerate(hist, start):
+            t.add_row(str(i), Text(ln))
+        self.post(Panel(t, title="History · ↑ to reuse", title_align="left", border_style=DIM))
 
     def cmd_clear(self, args) -> None:
         self.action_clear()
@@ -534,30 +568,56 @@ class MobyConsoleApp(App):
         self.run_worker(self._shell(cmd), name="shell")
 
     async def _shell(self, cmd: str) -> None:
+        """Run ``cmd``, streaming output into one block; Esc cancels it."""
         title = Text(f"$ {cmd}", style=f"bold {YELLOW}")
+        lines: list[str] = []
+        block = self.post(Panel(Text("running… (Esc to stop)", style=DIM), title=title,
+                                title_align="left", border_style=YELLOW))
+
+        self.last_shell = {"cmd": cmd, "lines": lines, "status": "running"}
+
+        def draw(sub: Text, border: str) -> None:
+            self.last_shell["status"] = sub.plain
+            shown = lines[:SHELL_MAX_LINES]
+            if len(lines) > SHELL_MAX_LINES:
+                shown = shown + [f"… ({len(lines) - SHELL_MAX_LINES} more lines cut)"]
+            body = Text.from_ansi("\n".join(shown)) if shown else Text("(no output)", style=DIM)
+            block.update(Panel(body, title=title, title_align="left", subtitle=sub,
+                               subtitle_align="right", border_style=border))
+            self.query_one("#stream", VerticalScroll).scroll_end(animate=False)
+
+        proc = None
         try:
             proc = await asyncio.create_subprocess_shell(
                 cmd, cwd=self.cwd, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT, env={**os.environ, "TERM": "dumb"},
+                stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL,
+                env={**os.environ, "TERM": "dumb"},
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=SHELL_TIMEOUT)
-            code = proc.returncode
+
+            async def pump() -> None:
+                assert proc.stdout is not None
+                async for raw in proc.stdout:
+                    lines.append(raw.decode(errors="replace").rstrip("\n"))
+                    draw(Text("running… (Esc to stop)", style=DIM), YELLOW)
+                await proc.wait()
+
+            await asyncio.wait_for(pump(), timeout=SHELL_TIMEOUT)
         except asyncio.TimeoutError:
             proc.kill()
-            self.post(Panel(Text(f"Stopped: still running after {SHELL_TIMEOUT} seconds.", style=RED),
-                            title=title, title_align="left", border_style=RED))
+            draw(Text(f"✗ stopped after {SHELL_TIMEOUT}s", style=RED), RED)
             return
+        except asyncio.CancelledError:
+            if proc and proc.returncode is None:
+                proc.kill()
+            draw(Text("✗ stopped (Esc)", style=RED), RED)
+            raise
         except Exception as exc:
-            self.post(Panel(Text(str(exc), style=RED), title=title, title_align="left", border_style=RED))
+            lines.append(str(exc))
+            draw(Text("✗ couldn't run", style=RED), RED)
             return
-        lines = out.decode(errors="replace").rstrip().splitlines()
-        if len(lines) > SHELL_MAX_LINES:
-            lines = lines[:SHELL_MAX_LINES] + [f"… ({len(lines) - SHELL_MAX_LINES} more lines cut)"]
-        body = Text.from_ansi("\n".join(lines)) if lines else Text("(no output)", style=DIM)
-        self.post(Panel(body, title=title, title_align="left",
-                        subtitle=Text("✓ done" if code == 0 else f"✗ failed (exit {code})",
-                                      style=GREEN if code == 0 else RED),
-                        subtitle_align="right", border_style=BORDER if code == 0 else RED))
+        code = proc.returncode
+        draw(Text("✓ done" if code == 0 else f"✗ failed (exit {code})",
+                  style=GREEN if code == 0 else RED), BORDER if code == 0 else RED)
 
     # ---- actions -------------------------------------------------------- #
     def action_save(self) -> None:
@@ -569,6 +629,14 @@ class MobyConsoleApp(App):
             vault.save(self._con, hash_id=c.hash_id, raw=c.raw, canonical=c.canonical,
                        dialect=d, emitted=emitted, diagnostics=diags)
         self.note(f"✓ Saved all {len(c.results)} versions. /vault shows your saved list.", GREEN)
+
+    def action_cancel(self) -> None:
+        running = [w for w in self.workers if w.name == "shell" and w.is_running]
+        if running:
+            for w in running:
+                w.cancel()
+            return
+        self.query_one("#prompt", Prompt).value = ""
 
     def action_clear(self) -> None:
         self.query_one("#stream", VerticalScroll).remove_children()

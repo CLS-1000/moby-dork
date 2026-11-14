@@ -57,8 +57,9 @@ Requires Python ≥ 3.10 and `textual>=0.60`.
   (`socket.getaddrinfo`) and marked *resolves: yes/no*.
 - Each host is categorized **noise** (dev/stage/vpn/mail/… prefixes) or
   **prod** via a prefix heuristic.
-- **Inject into Query** appends up to 5 capped `-site:<host>` exclusion tokens
-  (resolving noise hosts first) to the Dork Studio query.
+- **Inject into Query** appends up to 5 `-site:<host>` exclusion tokens to the
+  Dork Studio query — noise hosts only (resolving ones first); prod hosts are
+  never excluded.
 
 **3. Vault Records** — browse compilation history.
 
@@ -98,11 +99,13 @@ At the prompt:
 | `/save`, `/copy <dialect>`   | save the last matrix to the vault / copy one dialect    |
 | `/ast`, `/vault [filter]`    | AST of the last query / recent vault records            |
 | `/export [path]`, `/clear`   | NDJSON export / clear the stream                        |
-| `!<cmd>`                     | runs a shell command; output lands in the stream (`!cd` works) |
+| `!<cmd>`                     | runs a shell command; output streams into the stream (`!cd` works, `Esc` stops it) |
+| `/history`                   | your recent lines; history is kept in `~/.moby_dork_history` (override with `MOBY_DORK_HISTORY`) |
 
 The line above the prompt previews the result live as you type (token count,
 hash, ✓/✗ per dialect, or the parse error). `↑`/`↓` walk prompt history,
-`Tab`/`→` accept a command suggestion, `Ctrl+P` opens the command palette,
+`Tab`/`→` complete a command or `/copy <engine>`, `Esc` stops a running
+shell command or clears the line, `Ctrl+P` opens the command palette,
 `Ctrl+S` saves, `Ctrl+L` clears, `Ctrl+Q` quits.
 
 Shell commands run with a 60-second timeout and output is capped at 400 lines.

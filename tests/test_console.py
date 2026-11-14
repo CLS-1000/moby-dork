@@ -12,6 +12,7 @@ from moby_dork.dialects import DIALECTS
 def temp_vault(tmp_path, monkeypatch):
     db = tmp_path / "test_vault.db"
     monkeypatch.setattr(vault, "DB_PATH", db)
+    monkeypatch.setattr(console, "HISTORY_PATH", tmp_path / "history")
     return db
 
 
@@ -114,3 +115,42 @@ async def test_clear(temp_vault):
         await _submit(app, pilot, "a b")
         await _submit(app, pilot, "/clear")
         assert len(_blocks(app)) == 0
+
+
+async def test_history_persists_between_sessions(temp_vault):
+    app = MobyConsoleApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _submit(app, pilot, "site:x.io kept")
+    app2 = MobyConsoleApp()
+    async with app2.run_test(size=(120, 40)) as pilot:
+        await pilot.press("up")
+        assert app2.query_one("#prompt", Prompt).value == "site:x.io kept"
+
+
+async def test_escape_stops_shell(temp_vault):
+    app = MobyConsoleApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _submit(app, pilot, "!sleep 30")
+        await pilot.pause(0.3)
+        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "stopped" in app.last_shell["status"]
+
+
+async def test_shell_streams_output(temp_vault):
+    app = MobyConsoleApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _submit(app, pilot, "!printf 'one\\ntwo\\n'")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.last_shell["lines"] == ["one", "two"]
+        assert "done" in app.last_shell["status"]
+
+
+async def test_escape_clears_prompt(temp_vault):
+    app = MobyConsoleApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#prompt", Prompt).value = "half typed"
+        await pilot.press("escape")
+        assert app.query_one("#prompt", Prompt).value == ""
