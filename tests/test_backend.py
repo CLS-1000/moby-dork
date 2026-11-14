@@ -204,6 +204,16 @@ def test_exclusion_list_prefers_resolving_noise_and_caps():
     assert out[0] in {"dev.x.edu", "mail.x.edu", "old.x.edu", "stage.x.edu", "vpn.x.edu"}
 
 
+def test_exclusion_list_never_excludes_prod():
+    recs = [
+        ct_triage.Host("dev.x.edu", True, "noise"),
+        ct_triage.Host("www.x.edu", True, "prod"),
+        ct_triage.Host("portal.x.edu", True, "prod"),
+        ct_triage.Host("stage.x.edu", False, "noise"),
+    ]
+    assert ct_triage.exclusion_list(recs, cap=5) == ["dev.x.edu", "stage.x.edu"]
+
+
 # --------------------------------------------------------------------------- #
 # Vault
 # --------------------------------------------------------------------------- #

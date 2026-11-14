@@ -121,13 +121,11 @@ def triage(apex: str, do_dns: bool = True, cap: int | None = None) -> List[Host]
 
 
 def exclusion_list(records: List[Host], cap: int = MAX_EXCLUDE) -> List[str]:
-    """Pick up to ``cap`` hosts to exclude: resolving noise hosts first."""
-    def rank(r: Host):
-        return (
-            0 if (r.category == "noise" and r.resolves) else
-            1 if r.resolves else 2,
-            r.host,
-        )
+    """Pick up to ``cap`` noise hosts to exclude: resolving ones first.
 
-    ordered = sorted(records, key=rank)
+    Prod hosts are never excluded — padding the list with them (e.g.
+    ``-site:www.<apex>``) would hide the very site being searched.
+    """
+    noise = [r for r in records if r.category == "noise"]
+    ordered = sorted(noise, key=lambda r: (0 if r.resolves else 1, r.host))
     return [r.host for r in ordered[:cap]]
