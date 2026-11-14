@@ -62,7 +62,8 @@ EXAMPLE = 'site:example.com (login OR admin) -filetype:pdf'
 # name -> (usage, plain-language description, group). Order = help order.
 COMMAND_INFO = {
     "/copy":   ("/copy google", "Copy one engine's version to the clipboard", "Use your query"),
-    "/save":   ("/save", "Keep this query in your saved list (Ctrl+S)", "Use your query"),
+    "/autosave": ("/autosave on|off", "Every query is saved automatically; turn that off/on", "Saved work"),
+    "/save":   ("/save", "Save the last query again (only needed with autosave off)", "Saved work"),
     "/ast":    ("/ast", "Show how moby-dork read your query, as a tree", "Use your query"),
     "/triage": ("/triage example.com", "Find a site's subdomains and mark the noisy ones", "Find subdomains"),
     "/inject": ("/inject", "Add the noisy subdomains to your query as exclusions", "Find subdomains"),
@@ -156,7 +157,7 @@ def status_line(raw: str) -> Text:
     return t
 
 
-def render_compiled(c: Compiled) -> Panel:
+def render_compiled(c: Compiled, saved: bool = False) -> Panel:
     if not c.ok:
         body = Group(
             Text(f"✗ Can't read this query: {c.error}", style=RED),
@@ -174,8 +175,9 @@ def render_compiled(c: Compiled) -> Panel:
         else:
             grid.add_row(Text("✓", GREEN), d, Text(_as_text(emitted), style=GREEN))
     first_ok = next((d for d in DIALECTS if not c.results[d][1]), None)
-    nxt = f"Next: /copy {first_ok} · /save" if first_ok else "No engine can run this — try removing an operator"
-    sub = Text(f"{nxt}  ·  {c.tokens}/{BUDGET} words  ·  #{c.hash_id}", style=DIM)
+    nxt = f"Next: /copy {first_ok}" if first_ok else "No engine can run this — try removing an operator"
+    kept = "✓ saved" if saved else "not saved (/save)"
+    sub = Text(f"{nxt}  ·  {kept}  ·  {c.tokens}/{BUDGET} words  ·  #{c.hash_id}", style=DIM)
     return Panel(grid, title=Text(f"› {c.raw}", style="bold"), title_align="left",
                  subtitle=sub, subtitle_align="right", border_style=BLUE)
 
@@ -220,6 +222,7 @@ def welcome_block() -> Panel:
         Text(""),
         Text.assemble(("Try it: ", YELLOW), "type  ", (EXAMPLE, GREEN), "  and press Enter."),
         Text(""),
+        Text("Every query is saved automatically (/vault lists them, /autosave off to stop).", style=DIM),
         Text("/help lists every command.  ↑ brings back your last line.", style=DIM),
     )
     return Panel(body, title="Welcome to moby-dork", title_align="left", border_style=BLUE)
@@ -337,6 +340,7 @@ class MobyConsoleApp(App):
         self.last_exclusions: list[str] = []
         self.cwd = Path.cwd()
         self._con = None
+        self.autosave = True  # same default as the CLI, which saves every compile
         self.last_shell: dict = {}  # {"cmd", "lines", "status"} of the latest !command
 
     def compose(self) -> ComposeResult:
@@ -410,10 +414,19 @@ class MobyConsoleApp(App):
 
     def compile_and_post(self, raw: str) -> Compiled:
         c = compile_all(raw)
+        saved = False
         if c.ok:
             self.last = c
-        self.post(render_compiled(c))
+            if self.autosave:
+                self._save(c)
+                saved = True
+        self.post(render_compiled(c, saved=saved))
         return c
+
+    def _save(self, c: Compiled) -> None:
+        for d, (emitted, diags) in c.results.items():
+            vault.save(self._con, hash_id=c.hash_id, raw=c.raw, canonical=c.canonical,
+                       dialect=d, emitted=emitted, diagnostics=diags)
 
     # ---- commands ------------------------------------------------------- #
     def cmd_help(self, args) -> None:
@@ -440,6 +453,18 @@ class MobyConsoleApp(App):
 
     def cmd_save(self, args) -> None:
         self.action_save()
+
+    def cmd_autosave(self, args) -> None:
+        arg = (args[0].lower() if args else "")
+        if arg not in ("on", "off"):
+            state = "on" if self.autosave else "off"
+            self.note(f"Autosave is {state}. Use /autosave on or /autosave off.", DIM)
+            return
+        self.autosave = arg == "on"
+        msg = ("✓ Autosave on: every query goes to your saved list." if self.autosave
+               else "Autosave off: queries aren't kept until you /save.")
+        self.note(msg, GREEN if self.autosave else YELLOW)
+        self.sub_title = "search query builder · F1 for help" + ("" if self.autosave else " · autosave OFF")
 
     def cmd_ast(self, args) -> None:
         if not self.last:
@@ -625,9 +650,7 @@ class MobyConsoleApp(App):
             self.note(f"Nothing to save yet. Type a query first, e.g. {EXAMPLE}", YELLOW)
             return
         c = self.last
-        for d, (emitted, diags) in c.results.items():
-            vault.save(self._con, hash_id=c.hash_id, raw=c.raw, canonical=c.canonical,
-                       dialect=d, emitted=emitted, diagnostics=diags)
+        self._save(c)
         self.note(f"✓ Saved all {len(c.results)} versions. /vault shows your saved list.", GREEN)
 
     def action_cancel(self) -> None:

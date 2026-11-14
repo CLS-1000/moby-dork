@@ -93,7 +93,8 @@ At the prompt:
 
 | You type                     | What happens                                            |
 |------------------------------|---------------------------------------------------------|
-| a query                      | compiles into all 6 dialects as one block               |
+| a query                      | compiles into all 6 dialects as one block and saves it to the vault (like the CLI) |
+| `/autosave on\|off`          | turn automatic saving off/on for this session (`/save` saves by hand) |
 | `/triage <apex> [--no-dns]`  | CT subdomain triage (crt.sh + DNS) in the background    |
 | `/inject`                    | appends the triage exclusions to the last query          |
 | `/save`, `/copy <dialect>`   | save the last matrix to the vault / copy one dialect    |

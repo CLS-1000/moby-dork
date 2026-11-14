@@ -60,7 +60,16 @@ async def test_query_posts_matrix_block(temp_vault):
 async def test_save_writes_all_dialects(temp_vault):
     app = MobyConsoleApp()
     async with app.run_test(size=(120, 40)) as pilot:
+        await _submit(app, pilot, "admin -backup")  # autosave is on by default
+        assert len(vault.recent(app._con)) == len(DIALECTS)
+
+
+async def test_autosave_off(temp_vault):
+    app = MobyConsoleApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _submit(app, pilot, "/autosave off")
         await _submit(app, pilot, "admin -backup")
+        assert len(vault.recent(app._con)) == 0
         await _submit(app, pilot, "/save")
         assert len(vault.recent(app._con)) == len(DIALECTS)
 
