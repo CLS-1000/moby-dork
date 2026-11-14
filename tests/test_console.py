@@ -40,8 +40,9 @@ def test_compile_all_parse_error():
 
 
 def test_status_line_variants():
-    assert "tokens" in status_line("a b").plain
-    assert "unknown command" in status_line("/nope").plain
+    assert "works on" in status_line("a b").plain
+    assert "No command" in status_line("/nope").plain
+    assert "Did you mean /save" in status_line("/sve").plain
     assert "shell" in status_line("!ls").plain
 
 
@@ -67,7 +68,9 @@ async def test_unknown_command(temp_vault):
     app = MobyConsoleApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _submit(app, pilot, "/bogus")
-        assert "unknown command" in str(_blocks(app)[-1].render())
+        assert "No command" in str(_blocks(app)[-1].render())
+        await _submit(app, pilot, "/triag")
+        assert "Did you mean /triage" in str(_blocks(app)[-1].render())
 
 
 async def test_history_up_arrow(temp_vault):

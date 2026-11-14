@@ -18,6 +18,7 @@ Run:  moby-dork-console      (or: moby-dork console, python -m moby_dork.console
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import os
 import shlex
@@ -54,18 +55,27 @@ BORDER = "#3c4043"
 SHELL_TIMEOUT = 60  # seconds
 SHELL_MAX_LINES = 400
 
-COMMANDS = {
-    "/help": "show this list",
-    "/triage": "/triage <apex> [--no-dns]  CT subdomain triage via crt.sh",
-    "/inject": "append the last triage exclusions to the last query",
-    "/save": "save the last compiled matrix to the vault (also Ctrl+S)",
-    "/copy": "/copy <dialect>  copy one dialect of the last query",
-    "/ast": "show the AST of the last query",
-    "/vault": "/vault [filter]  list recent vault records",
-    "/export": "/export [path]  export the vault to NDJSON",
-    "/clear": "clear the stream (also Ctrl+L)",
-    "/quit": "quit (also Ctrl+Q)",
+EXAMPLE = 'site:example.com (login OR admin) -filetype:pdf'
+
+# name -> (usage, plain-language description, group). Order = help order.
+COMMAND_INFO = {
+    "/copy":   ("/copy google", "Copy one engine's version to the clipboard", "Use your query"),
+    "/save":   ("/save", "Keep this query in your saved list (Ctrl+S)", "Use your query"),
+    "/ast":    ("/ast", "Show how moby-dork read your query, as a tree", "Use your query"),
+    "/triage": ("/triage example.com", "Find a site's subdomains and mark the noisy ones", "Find subdomains"),
+    "/inject": ("/inject", "Add the noisy subdomains to your query as exclusions", "Find subdomains"),
+    "/vault":  ("/vault [word]", "List what you've saved (optionally filter by a word)", "Saved work"),
+    "/export": ("/export [file]", "Write everything you've saved to a file (NDJSON)", "Saved work"),
+    "/help":   ("/help", "Show this list (F1)", "Screen"),
+    "/clear":  ("/clear", "Clear the screen (Ctrl+L)", "Screen"),
+    "/quit":   ("/quit", "Quit (Ctrl+Q)", "Screen"),
 }
+COMMANDS = {k: f"{u}  — {d}" for k, (u, d, _) in COMMAND_INFO.items()}
+
+
+def closest_command(name: str) -> str | None:
+    hit = difflib.get_close_matches(name.lower(), list(COMMANDS), n=1, cutoff=0.5)
+    return hit[0] if hit else None
 
 
 # =========================================================================== #
@@ -115,43 +125,65 @@ def status_line(raw: str) -> Text:
     """The live line above the prompt: what Enter would produce, right now."""
     raw = raw.strip()
     if not raw:
-        return Text("type a query, /command, or !shell", style=DIM)
+        return Text("Type a search query and press Enter.  /help lists commands.", style=DIM)
     if raw.startswith("/"):
-        name = raw.split()[0]
+        name = raw.split()[0].lower()
         hits = [k for k in COMMANDS if k.startswith(name)]
         if not hits:
-            return Text(f"unknown command {name} — /help", style=RED)
-        return Text(COMMANDS[hits[0]] if len(hits) == 1 else "  ".join(hits), style=DIM)
+            near = closest_command(name)
+            return Text(f"No command {name}." + (f" Did you mean {near}?" if near else " Type /help."),
+                        style=RED)
+        if len(hits) == 1:
+            usage, desc, _ = COMMAND_INFO[hits[0]]
+            return Text(f"{usage}  — {desc}   (Enter to run)", style=DIM)
+        return Text("  ".join(hits), style=DIM)
     if raw.startswith("!"):
-        return Text(f"shell › {raw[1:].strip()}", style=YELLOW)
+        return Text(f"Enter runs this in your shell: {raw[1:].strip()}", style=YELLOW)
     c = compile_all(raw)
     if not c.ok:
-        return Text(f"✗ parse error: {c.error}", style=RED)
+        return Text(f"✗ Can't read this yet: {c.error}", style=RED)
     t = Text()
-    t.append(f"{c.tokens}/{BUDGET} tokens", style=RED if c.tokens > BUDGET else BLUE)
-    t.append(f"  #{c.hash_id}  ", style=DIM)
+    works = [d for d in DIALECTS if not c.results[d][1]]
+    t.append(f"Enter → works on {len(works)} of {len(DIALECTS)}: ", style=BLUE)
     for d in DIALECTS:
-        good = not c.results[d][1]
-        t.append(f"{d} {'✓' if good else '✗'}  ", style=GREEN if good else RED)
+        good = d in works
+        t.append(f"{'✓' if good else '✗'} {d}  ", style=GREEN if good else RED)
+    over = c.tokens > BUDGET
+    t.append(f"· {c.tokens}/{BUDGET} words" + (" (too long)" if over else ""), style=RED if over else DIM)
     return t
 
 
 def render_compiled(c: Compiled) -> Panel:
     if not c.ok:
-        return Panel(Text(f"parse error: {c.error}", style=RED),
-                     title=Text(f"› {c.raw}"), title_align="left", border_style=RED)
+        body = Group(
+            Text(f"✗ Can't read this query: {c.error}", style=RED),
+            Text(f"Example of a valid query:  {EXAMPLE}", style=DIM),
+        )
+        return Panel(body, title=Text(f"› {c.raw}"), title_align="left", border_style=RED)
     grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True)
     grid.add_column(style=f"bold {PURPLE}", no_wrap=True)
     grid.add_column(overflow="fold")
     for d in DIALECTS:
         emitted, diags = c.results[d]
         if diags:
-            grid.add_row(d, Text("; ".join(diags), style=RED))
+            grid.add_row(Text("✗", RED), d, Text(_plain_diag(diags[0]), style=RED))
         else:
-            grid.add_row(d, Text(_as_text(emitted), style=GREEN))
-    sub = Text(f"#{c.hash_id} · {c.tokens}/{BUDGET} tokens · /save /copy <dialect> /ast", style=DIM)
+            grid.add_row(Text("✓", GREEN), d, Text(_as_text(emitted), style=GREEN))
+    first_ok = next((d for d in DIALECTS if not c.results[d][1]), None)
+    nxt = f"Next: /copy {first_ok} · /save" if first_ok else "No engine can run this — try removing an operator"
+    sub = Text(f"{nxt}  ·  {c.tokens}/{BUDGET} words  ·  #{c.hash_id}", style=DIM)
     return Panel(grid, title=Text(f"› {c.raw}", style="bold"), title_align="left",
                  subtitle=sub, subtitle_align="right", border_style=BLUE)
+
+
+def _plain_diag(diag: str) -> str:
+    """Turn backend diagnostics into plain sentences (backend text kept intact)."""
+    if diag.startswith("UNSUPPORTED: "):
+        return "Not possible here — " + diag[len("UNSUPPORTED: "):]
+    if diag.startswith("TRUNCATION: "):
+        return "Too long — " + diag[len("TRUNCATION: "):]
+    return diag
 
 
 def render_ast(c: Compiled) -> RichTree:
@@ -177,19 +209,45 @@ def render_ast(c: Compiled) -> RichTree:
     return root
 
 
+def welcome_block() -> Panel:
+    body = Group(
+        Text("Write one search query. moby-dork rewrites it for 6 search engines", style="bold"),
+        Text("(Google, Bing, GitHub, Shodan, Censys, Elasticsearch) and tells you", style="bold"),
+        Text("plainly when an engine can't do something.", style="bold"),
+        Text(""),
+        Text.assemble(("Try it: ", YELLOW), "type  ", (EXAMPLE, GREEN), "  and press Enter."),
+        Text(""),
+        Text("/help lists every command.  ↑ brings back your last line.", style=DIM),
+    )
+    return Panel(body, title="Welcome to moby-dork", title_align="left", border_style=BLUE)
+
+
 def help_block() -> Panel:
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style=f"bold {BLUE}", no_wrap=True)
     grid.add_column()
-    grid.add_row("<query>", "compile into all 6 dialects (live preview above the prompt)")
-    grid.add_row("!<cmd>", "run a shell command; !cd <dir> changes directory")
-    for k, v in COMMANDS.items():
-        grid.add_row(k, v)
+    grid.add_row(Text("Start", style=f"bold {YELLOW}"), "")
+    grid.add_row("any query", "Rewrite it for all 6 engines.  e.g. " + EXAMPLE)
+    group = "Start"
+    for name, (usage, desc, g) in COMMAND_INFO.items():
+        if g != group:
+            grid.add_row("", "")
+            grid.add_row(Text(g, style=f"bold {YELLOW}"), "")
+            group = g
+        grid.add_row(usage, desc)
+        if name == "/clear":
+            grid.add_row("!command", "Run a shell command, e.g. !dig example.com")
     grid.add_row("", "")
-    grid.add_row("↑ / ↓", "prompt history")
-    grid.add_row("Tab / →", "accept command suggestion")
-    grid.add_row("Ctrl+P", "command palette")
-    return Panel(grid, title="moby-dork console", title_align="left", border_style=DIM)
+    grid.add_row(Text("Keys", style=f"bold {YELLOW}"), "")
+    grid.add_row("↑ / ↓", "Bring back earlier lines")
+    grid.add_row("Tab", "Finish a command you started typing")
+    grid.add_row("Ctrl+P", "Search all actions")
+    grid.add_row("", "")
+    grid.add_row(Text("Words", style=f"bold {YELLOW}"), "")
+    grid.add_row("operator", "a filter like site:  filetype:  intitle:")
+    grid.add_row("-word", "leave this out of the results")
+    grid.add_row("OR", "either one is fine, e.g. (login OR admin)")
+    return Panel(grid, title="Help", title_align="left", border_style=DIM)
 
 
 # =========================================================================== #
@@ -236,7 +294,7 @@ class MobyConsoleApp(App):
     """Toad-style single-stream console for moby-dork."""
 
     TITLE = "moby-dork"
-    SUB_TITLE = "console · /help"
+    SUB_TITLE = "search query builder · F1 for help"
 
     CSS = f"""
     Screen {{ background: #121317; color: #e0e2ec; }}
@@ -249,9 +307,9 @@ class MobyConsoleApp(App):
     """
 
     BINDINGS = [
-        ("ctrl+s", "save", "Save"),
-        ("ctrl+l", "clear", "Clear"),
         ("f1", "help", "Help"),
+        ("ctrl+s", "save", "Save query"),
+        ("ctrl+l", "clear", "Clear screen"),
         ("ctrl+q", "quit", "Quit"),
     ]
 
@@ -267,7 +325,7 @@ class MobyConsoleApp(App):
         yield VerticalScroll(id="stream")
         yield Static(id="live")
         yield Prompt(
-            placeholder="query · /command · !shell",
+            placeholder="Type a search query, or /help",
             id="prompt",
             suggester=SuggestFromList(list(COMMANDS), case_sensitive=False),
         )
@@ -275,7 +333,7 @@ class MobyConsoleApp(App):
 
     def on_mount(self) -> None:
         self._con = vault.connect()
-        self.post(help_block())
+        self.post(welcome_block())
         self.query_one("#live", Static).update(status_line(""))
         self.query_one("#prompt", Prompt).focus()
 
@@ -322,7 +380,8 @@ class MobyConsoleApp(App):
             name, args = parts[0].lower(), parts[1:]
             handler = getattr(self, f"cmd_{name[1:]}", None)
             if name not in COMMANDS or handler is None:
-                self.note(f"unknown command {name} — try /help", RED)
+                near = closest_command(name)
+                self.note(f"No command {name}." + (f" Did you mean {near}?" if near else " Type /help to see them all."), RED)
             else:
                 handler(args)
         else:
@@ -350,89 +409,106 @@ class MobyConsoleApp(App):
 
     def cmd_ast(self, args) -> None:
         if not self.last:
-            self.note("no query yet", YELLOW)
+            self.note(f"Type a query first, e.g. {EXAMPLE}", YELLOW)
             return
         self.post(Panel(render_ast(self.last), border_style=DIM))
 
     def cmd_copy(self, args) -> None:
         if not self.last:
-            self.note("no query yet", YELLOW)
+            self.note(f"Type a query first, e.g. {EXAMPLE}", YELLOW)
             return
         d = (args[0] if args else "google").lower()
         if d not in DIALECTS:
-            self.note(f"unknown dialect {d} — one of: {', '.join(DIALECTS)}", RED)
+            self.note(f"No engine called {d}. Pick one: {', '.join(DIALECTS)}", RED)
             return
         emitted, diags = self.last.results[d]
         if diags:
-            self.note(f"{d}: nothing to copy ({diags[0]})", RED)
+            works = [x for x in DIALECTS if not self.last.results[x][1]]
+            alt = f" These work: {', '.join(works)}." if works else ""
+            self.note(f"Can't copy {d}: {_plain_diag(diags[0])}{alt}", RED)
             return
         text = json.dumps(emitted, indent=2) if isinstance(emitted, dict) else str(emitted)
         self.copy_to_clipboard(text)
-        self.note(f"copied {d} to clipboard", GREEN)
+        self.note(f"✓ Copied the {d} version. Paste it into {d}.", GREEN)
 
     def cmd_vault(self, args) -> None:
         rows = vault.recent(self._con, limit=25, query_filter=" ".join(args))
         if not rows:
-            self.note("vault is empty" + (f" for '{' '.join(args)}'" if args else ""), YELLOW)
+            if args:
+                self.note(f"Nothing saved matches '{' '.join(args)}'.", YELLOW)
+            else:
+                self.note("Nothing saved yet. Type a query, then /save.", YELLOW)
             return
         t = Table(box=None, header_style=f"bold {BLUE}", pad_edge=False)
-        for col in ("hash", "dialect", "emitted", "created"):
-            t.add_column(col, overflow="ellipsis", no_wrap=col != "emitted")
+        t.add_column("saved", no_wrap=True)
+        t.add_column("engine", no_wrap=True)
+        t.add_column("query", overflow="ellipsis")
         for r in rows:
             em = r["emitted"]
-            t.add_row(r["hash_id"], r["dialect"], em[:80] + ("…" if len(em) > 80 else ""), r["created_at"])
-        self.post(Panel(t, title=f"vault · {len(rows)} record(s)", title_align="left", border_style=DIM))
+            t.add_row(r["created_at"].replace("T", " ")[:16], r["dialect"],
+                      em[:80] + ("…" if len(em) > 80 else ""))
+        self.post(Panel(t, title=f"Saved · {len(rows)} item(s)", title_align="left", border_style=DIM))
 
     def cmd_export(self, args) -> None:
         out = Path(args[0]).expanduser() if args else self.cwd / "moby_vault_export.ndjson"
         if not out.is_absolute():
             out = self.cwd / out
         n = vault.export_ndjson(self._con, out)
-        self.note(f"exported {n} record(s) → {out}", GREEN)
+        self.note(f"✓ Wrote {n} saved item(s) to {out}", GREEN)
 
     def cmd_triage(self, args) -> None:
         apex = next((a for a in args if not a.startswith("-")), "")
         if not apex:
-            self.note("usage: /triage <apex> [--no-dns]", YELLOW)
+            self.note("Which site? e.g. /triage example.com  (add --no-dns to skip the online check)", YELLOW)
             return
         do_dns = "--no-dns" not in args
-        self.note(f"triaging {apex} via crt.sh (DNS pre-flight: {'on' if do_dns else 'off'})…", YELLOW)
+        check = " and checking which are online" if do_dns else ""
+        self.note(f"Looking up subdomains of {apex} in public certificate logs (crt.sh){check}… "
+                  "this can take up to 30 seconds.", YELLOW)
         self.run_worker(self._triage(apex, do_dns), name="ct-triage", exclusive=True)
 
     async def _triage(self, apex: str, do_dns: bool) -> None:
         try:
             records = await asyncio.to_thread(ct_triage.triage, apex, do_dns, ct_triage.MAX_EXCLUDE)
         except Exception as exc:
-            self.note(f"triage failed: {exc}", RED)
+            self.note(f"Couldn't look up {apex}: {exc}. Check the spelling or your connection.", RED)
             return
         self.last_exclusions = ct_triage.exclusion_list(records, cap=ct_triage.MAX_EXCLUDE)
+        if not records:
+            self.note(f"No subdomains found for {apex} (or crt.sh didn't answer — try again in a minute).", YELLOW)
+            return
         t = Table(box=None, header_style=f"bold {BLUE}", pad_edge=False)
-        t.add_column("host")
-        t.add_column("resolves")
-        t.add_column("category")
+        t.add_column("subdomain")
+        t.add_column("online?")
+        t.add_column("type")
         for r in records:
             t.add_row(r.host,
-                      Text("yes", GREEN) if r.resolves else Text("no", RED),
-                      Text(r.category, YELLOW if r.category == "noise" else ""))
-        foot = (Text("exclusions: " + " ".join(f"-site:{h}" for h in self.last_exclusions)
-                     + "  · /inject to add", style=DIM)
-                if self.last_exclusions else Text("no exclusions (crt.sh empty or unreachable)", style=DIM))
-        self.post(Panel(Group(t, Text(""), foot), title=f"CT triage · {apex} · {len(records)} host(s)",
+                      Text("✓ yes", GREEN) if r.resolves else Text("✗ no", RED),
+                      Text("noise (dev/test/mail…)", YELLOW) if r.category == "noise" else Text("main (prod)"))
+        if self.last_exclusions:
+            foot = Text.assemble(
+                ("/inject", f"bold {BLUE}"),
+                f" will add {len(self.last_exclusions)} of these to your query as exclusions: ",
+                (" ".join(f"-site:{h}" for h in self.last_exclusions), DIM),
+            )
+        else:
+            foot = Text("Nothing to exclude.", style=DIM)
+        self.post(Panel(Group(t, Text(""), foot), title=f"Subdomains of {apex} · {len(records)} found",
                         title_align="left", border_style=PURPLE))
 
     def cmd_inject(self, args) -> None:
         if not self.last_exclusions:
-            self.note("nothing to inject — run /triage <apex> first", YELLOW)
+            self.note("Nothing to add yet. First run /triage example.com", YELLOW)
             return
         if not self.last:
-            self.note("no query to inject into — type a query first", YELLOW)
+            self.note(f"Type a query first (e.g. {EXAMPLE}), then /inject.", YELLOW)
             return
         tokens = [f"-site:{h}" for h in self.last_exclusions]
         additions = [t for t in tokens if t not in self.last.raw]
         if not additions:
-            self.note("exclusions already in the last query", DIM)
+            self.note("Those exclusions are already in your query.", DIM)
             return
-        self.note(f"injected {len(additions)} exclusion token(s)", GREEN)
+        self.note(f"✓ Added {len(additions)} exclusion(s) to your query:", GREEN)
         new_raw = f"{self.last.raw} {' '.join(additions)}"
         self.query_one("#prompt", Prompt).remember(new_raw)
         self.compile_and_post(new_raw)
@@ -440,7 +516,7 @@ class MobyConsoleApp(App):
     # ---- shell passthrough --------------------------------------------- #
     def run_shell(self, cmd: str) -> None:
         if not cmd:
-            self.note("usage: !<command>", YELLOW)
+            self.note("Type a shell command after !, e.g. !dig example.com", YELLOW)
             return
         try:
             argv = shlex.split(cmd)
@@ -451,9 +527,9 @@ class MobyConsoleApp(App):
             target = (self.cwd / target).resolve()
             if target.is_dir():
                 self.cwd = target
-                self.note(f"cwd → {self.cwd}", DIM)
+                self.note(f"Now in {self.cwd}", DIM)
             else:
-                self.note(f"cd: no such directory: {target}", RED)
+                self.note(f"No folder called {target}", RED)
             return
         self.run_worker(self._shell(cmd), name="shell")
 
@@ -468,7 +544,7 @@ class MobyConsoleApp(App):
             code = proc.returncode
         except asyncio.TimeoutError:
             proc.kill()
-            self.post(Panel(Text(f"timed out after {SHELL_TIMEOUT}s", style=RED),
+            self.post(Panel(Text(f"Stopped: still running after {SHELL_TIMEOUT} seconds.", style=RED),
                             title=title, title_align="left", border_style=RED))
             return
         except Exception as exc:
@@ -479,19 +555,20 @@ class MobyConsoleApp(App):
             lines = lines[:SHELL_MAX_LINES] + [f"… ({len(lines) - SHELL_MAX_LINES} more lines cut)"]
         body = Text.from_ansi("\n".join(lines)) if lines else Text("(no output)", style=DIM)
         self.post(Panel(body, title=title, title_align="left",
-                        subtitle=Text(f"exit {code}", style=GREEN if code == 0 else RED),
+                        subtitle=Text("✓ done" if code == 0 else f"✗ failed (exit {code})",
+                                      style=GREEN if code == 0 else RED),
                         subtitle_align="right", border_style=BORDER if code == 0 else RED))
 
     # ---- actions -------------------------------------------------------- #
     def action_save(self) -> None:
         if not self.last:
-            self.note("nothing to save — type a query first", YELLOW)
+            self.note(f"Nothing to save yet. Type a query first, e.g. {EXAMPLE}", YELLOW)
             return
         c = self.last
         for d, (emitted, diags) in c.results.items():
             vault.save(self._con, hash_id=c.hash_id, raw=c.raw, canonical=c.canonical,
                        dialect=d, emitted=emitted, diagnostics=diags)
-        self.note(f"saved {len(c.results)} dialects (#{c.hash_id}) to the vault", GREEN)
+        self.note(f"✓ Saved all {len(c.results)} versions. /vault shows your saved list.", GREEN)
 
     def action_clear(self) -> None:
         self.query_one("#stream", VerticalScroll).remove_children()
