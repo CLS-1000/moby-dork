@@ -148,3 +148,9 @@ legacy `cli.py` engine. The two frontends share the same on-disk
 pip install -e ".[dev]"
 pytest tests/test_backend.py -q
 ```
+
+---
+
+## License
+
+Proprietary — all rights reserved. See `LICENSE`.
