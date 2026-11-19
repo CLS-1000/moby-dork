@@ -22,6 +22,7 @@ import difflib
 import json
 import os
 import shlex
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,7 +38,7 @@ from textual.screen import Screen
 from textual.suggester import SuggestFromList
 from textual.widgets import Footer, Header, Input, Static
 
-from . import ct_triage, vault
+from . import ct_triage, tui_banner, vault
 from .ast import And, Not, Op, Or, Phrase, Term
 from .dialects import BUDGET, DIALECTS, Truncation, Unsupported, emit, leaves
 from .hashing import canonical, hash_id
@@ -214,8 +215,19 @@ def render_ast(c: Compiled) -> RichTree:
     return root
 
 
+def _boot_mark() -> Text:
+    """Block-letter banner when the terminal fits it, else the one-line mark."""
+    cols = shutil.get_terminal_size((80, 24)).columns
+    if cols >= tui_banner.BANNER_WIDTH + 4:  # panel border + padding
+        return Text(tui_banner.BANNER, style=f"bold {BLUE}", no_wrap=True)
+    return Text(f"{tui_banner.GLYPH} {tui_banner.NAME}", style=f"bold {BLUE}")
+
+
 def welcome_block() -> Panel:
     body = Group(
+        _boot_mark(),
+        Text(tui_banner.SUBTITLE, style=DIM),
+        Text(""),
         Text("Write one search query. moby-dork rewrites it for 6 search engines", style="bold"),
         Text("(Google, Bing, GitHub, Shodan, Censys, Elasticsearch) and tells you", style="bold"),
         Text("plainly when an engine can't do something.", style="bold"),
