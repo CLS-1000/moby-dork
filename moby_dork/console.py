@@ -226,7 +226,7 @@ def _boot_mark() -> Text:
 def welcome_block() -> Panel:
     body = Group(
         _boot_mark(),
-        Text(tui_banner.SUBTITLE, style=DIM),
+        Text("   " + tui_banner.SUBTITLE, style=DIM),
         Text(""),
         Text("Write one search query. moby-dork rewrites it for 6 search engines", style="bold"),
         Text("(Google, Bing, GitHub, Shodan, Censys, Elasticsearch) and tells you", style="bold"),
