@@ -1,5 +1,9 @@
 # moby-dork
 
+> **[Early Development]** This project is still being built and tested. Features,
+> results and documentation may change. Check anything important against the
+> original source before relying on it.
+
 Deterministic reconnaissance query compiler, dialect translator, and audit vault.
 
 moby-dork parses a neutral search query into an AST, hashes it deterministically,
