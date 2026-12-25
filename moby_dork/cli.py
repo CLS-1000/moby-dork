@@ -10,7 +10,7 @@ import json
 import sys
 from typing import List, Optional
 
-from . import ct_triage, vault
+from . import ct_triage, phone, vault
 from .dialects import BUDGET, DIALECTS, Truncation, Unsupported, emit, leaves
 from .hashing import canonical, hash_id
 from .parser import ParseError, parse
@@ -146,6 +146,36 @@ def cmd_crtsh(args) -> int:
     return 0
 
 
+def cmd_phone(args) -> int:
+    try:
+        report = phone.check(args.number, args.region)
+    except phone.PhoneError as e:
+        print(f"[PHONE] {e}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0
+
+    print(f"\n=== Phone check: {report.international} ===")
+    rows = [
+        ("valid", "yes" if report.valid else "no"),
+        ("area", report.area or "unknown"),
+        ("line type", report.line_type),
+        ("carrier", report.carrier or "unknown"),
+        ("timezone", ", ".join(report.timezones) or "unknown"),
+    ]
+    for label, value in rows:
+        print(f"  {label.ljust(10)} {value}")
+    for note in report.notes:
+        print(f"  - {note}")
+    for label, query in report.queries.items():
+        print(f"\n{label}:")
+        print(f"  {compile_query(query, 'google')['emitted']}")
+    print()
+    return 0
+
+
 def cmd_vault(args) -> int:
     con = vault.connect()
     if args.action == "list":
@@ -203,6 +233,12 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--cap", type=int, default=ct_triage.MAX_EXCLUDE, help="max exclusion tokens (default: 5)")
     st.add_argument("--json", action="store_true", help="output results as JSON")
     st.set_defaults(func=cmd_crtsh)
+
+    sp = sub.add_parser("phone", help="offline phone-number check with spam/business queries")
+    sp.add_argument("number", help='phone number, quoted (e.g. "(503) 555-0100")')
+    sp.add_argument("--region", default=phone.DEFAULT_REGION, help="country for local numbers (default: US)")
+    sp.add_argument("--json", action="store_true", help="output results as JSON")
+    sp.set_defaults(func=cmd_phone)
 
     sv = sub.add_parser("vault", help="inspect or export dork vault records")
     sv_sub = sv.add_subparsers(dest="action", required=True)

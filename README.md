@@ -100,6 +100,7 @@ At the prompt:
 | a query                      | compiles into all 6 dialects as one block and saves it to the vault (like the CLI) |
 | `/autosave on\|off`          | turn automatic saving off/on for this session (`/save` saves by hand) |
 | `/triage <apex> [--no-dns]`  | CT subdomain triage (crt.sh + DNS) in the background    |
+| `/phone <number>`            | offline phone check with spam/business/government queries |
 | `/inject`                    | appends the triage exclusions to the last query          |
 | `/save`, `/copy <dialect>`   | save the last matrix to the vault / copy one dialect    |
 | `/ast`, `/vault [filter]`    | AST of the last query / recent vault records            |
@@ -114,6 +115,23 @@ shell command or clears the line, `Ctrl+P` opens the command palette,
 `Ctrl+S` saves, `Ctrl+L` clears, `Ctrl+Q` quits.
 
 Shell commands run with a 60-second timeout and output is capped at 400 lines.
+
+### Phone check
+
+```bash
+moby-dork phone "(503) 986-1000"          # add --json for pipelines
+moby-dork phone "020 7946 0018" --region GB
+```
+
+In the console: `/phone 503-986-1000`.
+
+The check runs offline using Google's libphonenumber data (`phonenumbers`): valid
+or not, area, line type, timezone, and original carrier where the data has one.
+US and Canadian numbers have no offline carrier and usually read "landline or
+mobile". It also prints queries for spam reports, business listings and
+government listings. It does not build people-search or social-profile queries.
+Phone checks are not saved to the vault; a query you compile from one is saved
+as usual, and the console keeps typed lines in its history file.
 
 ### Query grammar
 

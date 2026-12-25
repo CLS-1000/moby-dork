@@ -9,6 +9,7 @@ What you type at the prompt:
 
     site:x.io (login OR admin)    compile a query -> all 6 dialects
     /triage example.edu           CT subdomain triage (crt.sh + DNS)
+    /phone (503) 555-0100         check a phone number offline
     /inject                       add triage exclusions to the last query
     !dig example.edu              run a shell command, output in the stream
     /help                         everything else
@@ -38,7 +39,7 @@ from textual.screen import Screen
 from textual.suggester import SuggestFromList
 from textual.widgets import Footer, Header, Input, Static
 
-from . import ct_triage, tui_banner, vault
+from . import ct_triage, phone, tui_banner, vault
 from .ast import And, Not, Op, Or, Phrase, Term
 from .dialects import BUDGET, DIALECTS, Truncation, Unsupported, emit, leaves
 from .hashing import canonical, hash_id
@@ -68,6 +69,7 @@ COMMAND_INFO = {
     "/ast":    ("/ast", "Show how moby-dork read your query, as a tree", "Use your query"),
     "/triage": ("/triage example.com", "Find a site's subdomains and mark the noisy ones", "Find subdomains"),
     "/inject": ("/inject", "Add the noisy subdomains to your query as exclusions", "Find subdomains"),
+    "/phone":  ("/phone 503-555-0100", "Check a number and get spam/business searches for it", "Check a phone number"),
     "/vault":  ("/vault [word]", "List what you've saved (optionally filter by a word)", "Saved work"),
     "/export": ("/export [file]", "Write everything you've saved to a file (NDJSON)", "Saved work"),
     "/help":   ("/help", "Show this list (F1)", "Screen"),
@@ -566,6 +568,30 @@ class MobyConsoleApp(App):
             foot = Text("Nothing to exclude.", style=DIM)
         self.post(Panel(Group(t, Text(""), foot), title=f"Subdomains of {apex} · {len(records)} found",
                         title_align="left", border_style=PURPLE))
+
+    def cmd_phone(self, args) -> None:
+        if not args:
+            self.note("Which number? e.g. /phone 503-555-0100", YELLOW)
+            return
+        try:
+            r = phone.check(" ".join(args))
+        except phone.PhoneError as exc:
+            self.note(f"✗ {exc}", RED)
+            return
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(style=f"bold {PURPLE}", no_wrap=True)
+        grid.add_column(overflow="fold")
+        grid.add_row("valid", Text("✓ yes", GREEN) if r.valid else Text("✗ no", RED))
+        grid.add_row("area", Text(r.area or "unknown"))
+        grid.add_row("line type", Text(r.line_type))
+        grid.add_row("carrier", Text(r.carrier or "unknown"))
+        for note in r.notes:
+            grid.add_row("note", Text(note, style=DIM))
+        for label, query in r.queries.items():
+            grid.add_row(label, Text(query, style=GREEN))
+        self.post(Panel(grid, title=Text(f"Phone · {r.international}"), title_align="left",
+                        subtitle=Text("Paste a query below to compile it", style=DIM) if r.queries else None,
+                        subtitle_align="right", border_style=PURPLE))
 
     def cmd_inject(self, args) -> None:
         if not self.last_exclusions:
