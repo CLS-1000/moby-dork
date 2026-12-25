@@ -17,6 +17,7 @@ __all__ = [
     "connect",
     "save",
     "recent",
+    "to_record",
     "get",
     "export_ndjson",
     "get_state",
@@ -134,6 +135,20 @@ def get(con: sqlite3.Connection, row_id: int) -> Optional[sqlite3.Row]:
     return con.execute("SELECT * FROM vault_records WHERE id = ?", (row_id,)).fetchone()
 
 
+def to_record(row: sqlite3.Row) -> dict:
+    """Row as a plain dict, with the JSON-encoded columns decoded."""
+    rec = dict(row)
+    try:
+        rec["emitted"] = json.loads(rec["emitted"])
+    except (json.JSONDecodeError, TypeError):
+        pass
+    try:
+        rec["diagnostics"] = json.loads(rec["diagnostics"])
+    except (json.JSONDecodeError, TypeError):
+        rec["diagnostics"] = []
+    return rec
+
+
 def export_ndjson(con: sqlite3.Connection, path: Path | str) -> int:
     """Stream every record as newline-delimited JSON. Returns row count."""
     rows = con.execute(
@@ -142,16 +157,6 @@ def export_ndjson(con: sqlite3.Connection, path: Path | str) -> int:
     count = 0
     with open(path, "w", encoding="utf-8") as fh:
         for r in rows:
-            rec = dict(r)
-            # Re-hydrate JSON-encoded columns for a clean export.
-            try:
-                rec["emitted"] = json.loads(rec["emitted"])
-            except (json.JSONDecodeError, TypeError):
-                pass
-            try:
-                rec["diagnostics"] = json.loads(rec["diagnostics"])
-            except (json.JSONDecodeError, TypeError):
-                rec["diagnostics"] = []
-            fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            fh.write(json.dumps(to_record(r), separators=(",", ":")) + "\n")
             count += 1
     return count
