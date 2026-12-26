@@ -179,7 +179,7 @@ def cmd_phone(args) -> int:
 def cmd_vault(args) -> int:
     con = vault.connect()
     if args.action == "list":
-        records = list(vault.list_all(con))
+        records = [vault.to_record(r) for r in vault.recent(con)]
         if getattr(args, "json", False):
             print(json.dumps(records, indent=2))
         else:
